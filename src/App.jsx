@@ -34,6 +34,7 @@ function readDemo() {
 }
 function saveDemo(data) { localStorage.setItem(DEMO_KEY, JSON.stringify(data)); }
 function validUrl(value) { try { const u = new URL(value); return ['http:','https:'].includes(u.protocol); } catch { return false; } }
+function readFileAsDataUrl(file) { return new Promise((resolve,reject)=>{ const reader=new FileReader(); reader.onload=()=>resolve(reader.result); reader.onerror=()=>reject(new Error('Impossibile leggere il file selezionato')); reader.readAsDataURL(file); }); }
 
 export default function App() {
   const [avatars,setAvatars] = useState([]);
@@ -100,23 +101,46 @@ export default function App() {
     else setFavorites(p=>p.includes(id)?p.filter(x=>x!==id):[...p,id]);
   };
   const submitAvatar = async (payload) => {
-    if (!supabase) {
-      updateDemo(d=>{d.avatars.unshift({...payload,id:'p'+Date.now(),status:'pending'});});
-    } else {
-      let imageUrl = payload.image_url;
-      if (payload.file) {
+    let imageUrl = payload.image_url;
+    if (payload.file) {
+      if (!supabase && payload.file.size > 3 * 1024 * 1024) throw new Error('In modalità demo il file deve essere inferiore a 3 MB.');
+      if (supabase) {
         const ext = payload.file.name.split('.').pop().toLowerCase();
         const path = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
         const {error:upErr} = await supabase.storage.from('avatars').upload(path,payload.file,{upsert:false});
         if (upErr) throw upErr;
         const {data} = supabase.storage.from('avatars').getPublicUrl(path);
         imageUrl = data.publicUrl;
-      }
+      } else imageUrl = await readFileAsDataUrl(payload.file);
+    }
+    if (!imageUrl) throw new Error('Seleziona un’immagine o inserisci un URL valido.');
+    if (!supabase) updateDemo(d=>{d.avatars.unshift({name:payload.name,description:payload.description,category:payload.category,image_url:imageUrl,id:'p'+Date.now(),status:'pending'});});
+    else {
       const {error} = await supabase.from('avatars').insert({name:payload.name,description:payload.description,category:payload.category,image_url:imageUrl,status:'pending',submitted_by:session?.user?.id||null});
       if (error) throw error;
       await refresh();
     }
     setShowSubmit(false); notify('Proposta inviata: sarà visibile dopo l’approvazione');
+  };
+
+  const updateAvatar = async (id,payload) => {
+    let imageUrl = payload.image_url;
+    if (payload.file) {
+      if (!supabase && payload.file.size > 3 * 1024 * 1024) throw new Error('In modalità demo il file deve essere inferiore a 3 MB.');
+      if (supabase) {
+        const ext = payload.file.name.split('.').pop().toLowerCase();
+        const path = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`;
+        const {error:upErr} = await supabase.storage.from('avatars').upload(path,payload.file,{upsert:false});
+        if (upErr) throw upErr;
+        const {data} = supabase.storage.from('avatars').getPublicUrl(path);
+        imageUrl = data.publicUrl;
+      } else imageUrl = await readFileAsDataUrl(payload.file);
+    }
+    if (!imageUrl) throw new Error('Seleziona un’immagine o inserisci un URL valido.');
+    const changes = {name:payload.name,description:payload.description,category:payload.category,image_url:imageUrl};
+    if (!supabase) updateDemo(d=>{d.avatars=d.avatars.map(a=>a.id===id?{...a,...changes}:a);});
+    else { const {error}=await supabase.from('avatars').update(changes).eq('id',id); if(error) throw error; await refresh(); }
+    notify('Avatar aggiornato');
   };
   const moderate = async (id,status) => {
     if (!supabase) updateDemo(d=>{d.avatars=d.avatars.map(a=>a.id===id?{...a,status}:a);});
@@ -165,7 +189,7 @@ export default function App() {
       </div>
     </header>
 
-    {view==='admin' ? <AdminPage avatars={avatars} isAdmin={isAdmin} session={session} onLogin={()=>setShowLogin(true)} onLogout={logout} onModerate={moderate} onDelete={removeAvatar} onBack={()=>setView('home')}/> :
+    {view==='admin' ? <AdminPage avatars={avatars} isAdmin={isAdmin} session={session} onLogin={()=>setShowLogin(true)} onLogout={logout} onModerate={moderate} onDelete={removeAvatar} onEdit={updateAvatar} onBack={()=>setView('home')}/> :
     <>
       <main>
         <section className="hero">
@@ -236,19 +260,20 @@ function AvatarModal({avatar,onClose,onCopy,favorite,onFavorite}) {
   </div></div>;
 }
 
-function SubmitModal({onClose,onSubmit,notify}) {
-  const [name,setName]=useState(''),[description,setDescription]=useState(''),[category,setCategory]=useState('Altro'),[url,setUrl]=useState(''),[file,setFile]=useState(null),[busy,setBusy]=useState(false);
+function SubmitModal({onClose,onSubmit,notify,initialAvatar=null}) {
+  const [name,setName]=useState(initialAvatar?.name||''),[description,setDescription]=useState(initialAvatar?.description||''),[category,setCategory]=useState(initialAvatar?.category||'Altro'),[url,setUrl]=useState(initialAvatar?.image_url||''),[file,setFile]=useState(null),[busy,setBusy]=useState(false);
+  const editing=Boolean(initialAvatar);
   const fileRef=useRef();
   const submit=async e=>{e.preventDefault();if(!name.trim()||(!file&&!validUrl(url))){notify('Inserisci un nome e un’immagine valida');return;}setBusy(true);try{await onSubmit({name:name.trim(),description:description.trim(),category,image_url:url.trim(),file});}catch(err){notify(err.message||'Errore durante l’invio');}finally{setBusy(false);}};
-  return <div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&onClose()}><div className="form-modal"><div className="modal-head"><div><div className="eyebrow">COMMUNITY SUBMISSION</div><h2>Proponi un avatar</h2><p>Condividi un'immagine con la community.</p></div><button className="modal-close inline-close" onClick={onClose}><X/></button></div>
+  return <div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&onClose()}><div className="form-modal"><div className="modal-head"><div><div className="eyebrow">COMMUNITY SUBMISSION</div><h2>{editing?'Modifica avatar':'Proponi un avatar'}</h2><p>{editing?'Aggiorna i dettagli e l’immagine dell’avatar.':'Condividi un’immagine con la community.'}</p></div><button className="modal-close inline-close" onClick={onClose}><X/></button></div>
     <form onSubmit={submit}><label>Nome avatar<input required maxLength="60" value={name} onChange={e=>setName(e.target.value)} placeholder="Es. Midnight Blue"/></label>
       <label>Categoria<select value={category} onChange={e=>setCategory(e.target.value)}>{categories.filter(c=>c!=='Tutti').map(c=><option key={c}>{c}</option>)}</select></label>
       <label>Descrizione <span className="optional">OPZIONALE</span><textarea rows="2" maxLength="180" value={description} onChange={e=>setDescription(e.target.value)} placeholder="Descrivi brevemente l'avatar..."/></label>
       <div className="form-divider"><span>IMMAGINE</span></div>
-      <button type="button" className="upload-zone" onClick={()=>fileRef.current?.click()}><Upload size={20}/><strong>{file?file.name:'Carica un’immagine'}</strong><span>JPG, PNG, WEBP o GIF · massimo 5 MB</span></button><input ref={fileRef} hidden type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e=>{const f=e.target.files?.[0];if(f&&f.size>5*1024*1024){notify('Il file supera 5 MB');return;}setFile(f||null);}}/>
+      <button type="button" className="upload-zone" onClick={()=>fileRef.current?.click()}><Upload size={20}/><strong>{file?file.name:(editing?'Sostituisci immagine':'Carica un’immagine')}</strong><span>JPG, PNG, WEBP o GIF · massimo 3 MB in demo</span></button><input ref={fileRef} hidden type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e=>{const f=e.target.files?.[0];if(f&&f.size>5*1024*1024){notify('Il file supera 5 MB');return;}setFile(f||null);}}/>
       <div className="or-divider">oppure inserisci un URL</div><label className="url-input"><LinkIcon size={15}/><input value={url} onChange={e=>{setUrl(e.target.value);if(e.target.value)setFile(null)}} placeholder="https://..."/></label>
       <p className="form-hint"><ShieldCheck size={14}/> La proposta sarà pubblicata solo dopo la moderazione.</p>
-      <button className="button button-primary full-button" disabled={busy}>{busy?'Invio in corso…':'Invia proposta'} <ArrowUpRight size={16}/></button>
+      <button className="button button-primary full-button" disabled={busy}>{busy?(editing?'Salvataggio…':'Invio in corso…'):(editing?'Salva modifiche':'Invia proposta')} <ArrowUpRight size={16}/></button>
     </form>
   </div></div>;
 }
@@ -259,8 +284,9 @@ function LoginModal({onClose,onLogin}) {
   return <div className="modal-backdrop" onMouseDown={e=>e.target===e.currentTarget&&onClose()}><div className="login-modal"><button className="modal-close" onClick={onClose}><X/></button><div className="login-icon"><ShieldCheck/></div><div className="eyebrow">RESTRICTED AREA</div><h2>Accesso admin</h2><p>Accedi per gestire le proposte della community.</p><form onSubmit={submit}><label>Email<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="admin@email.com"/></label><label>Password<input type="password" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="••••••••"/></label>{error&&<div className="error-message">{error}</div>}<button className="button button-primary full-button" disabled={busy}>{busy?'Accesso…':'Accedi'} <LogIn size={15}/></button></form></div></div>;
 }
 
-function AdminPage({avatars,isAdmin,session,onLogin,onLogout,onModerate,onDelete,onBack}) {
+function AdminPage({avatars,isAdmin,session,onLogin,onLogout,onModerate,onDelete,onEdit,onBack}) {
   const [tab,setTab]=useState('pending');
+  const [editing,setEditing]=useState(null);
   const pending=avatars.filter(a=>a.status==='pending'),approved=avatars.filter(a=>a.status==='approved'),rejected=avatars.filter(a=>a.status==='rejected');
   const list=tab==='pending'?pending:tab==='approved'?approved:rejected;
   return <main className="admin-page"><button className="back-link" onClick={onBack}>← Torna alla galleria</button>
@@ -268,8 +294,10 @@ function AdminPage({avatars,isAdmin,session,onLogin,onLogout,onModerate,onDelete
     {!isAdmin?<div className="admin-locked"><ShieldCheck size={30}/><h2>Area riservata</h2><p>{!session ? 'Modalità demo: inserisci qualsiasi email e password per provare la moderazione locale. In produzione servirà un account admin Supabase.' : 'Accedi con un account amministratore per visualizzare e moderare le proposte.'}</p><button className="button button-primary" onClick={onLogin}>Accedi al pannello</button></div>:
     <><div className="stats-grid"><Stat label="In attesa" value={pending.length} icon={<Clock3/>}/><Stat label="Pubblicati" value={approved.length} icon={<CheckCircle2/>}/><Stat label="Rifiutati" value={rejected.length} icon={<XCircle/>}/></div>
       <div className="admin-tabs">{[['pending','In attesa',pending.length],['approved','Pubblicati',approved.length],['rejected','Rifiutati',rejected.length]].map(([k,l,n])=><button key={k} className={tab===k?'selected':''} onClick={()=>setTab(k)}>{l}<span>{n}</span></button>)}</div>
-      <div className="admin-list">{list.length?list.map(a=><div className="admin-item" key={a.id}><img src={a.image_url} alt=""/><div className="admin-item-info"><strong>{a.name}</strong><span>{a.category} · {a.description||'Nessuna descrizione'}</span><a href={a.image_url} target="_blank" rel="noreferrer">Apri immagine <ExternalLink size={12}/></a></div><div className="admin-item-actions">{a.status!=='approved'&&<button className="approve-button" onClick={()=>onModerate(a.id,'approved')}><Check size={15}/> Approva</button>}{a.status!=='rejected'&&<button className="reject-button" onClick={()=>onModerate(a.id,'rejected')}><X size={15}/> Rifiuta</button>}<button className="delete-button" onClick={()=>onDelete(a.id)}><Trash2 size={15}/></button></div></div>):<div className="empty-state"><h3>Nessun elemento</h3><p>Non ci sono avatar in questa sezione.</p></div>}</div>
+      <div className="admin-list">{list.length?list.map(a=><div className="admin-item" key={a.id}><img src={a.image_url} alt=""/><div className="admin-item-info"><strong>{a.name}</strong><span>{a.category} · {a.description||'Nessuna descrizione'}</span><a href={a.image_url} target="_blank" rel="noreferrer">Apri immagine <ExternalLink size={12}/></a></div><div className="admin-item-actions">{a.status!=='approved'&&<button className="approve-button" onClick={()=>onModerate(a.id,'approved')}><Check size={15}/> Approva</button>}{a.status!=='rejected'&&<button className="reject-button" onClick={()=>onModerate(a.id,'rejected')}><X size={15}/> Rifiuta</button>}<button className="edit-button" onClick={()=>setEditing(a)} title="Modifica avatar"><SlidersHorizontal size={15}/> Modifica</button><button className="delete-button" onClick={()=>onDelete(a.id)} title="Elimina avatar"><Trash2 size={15}/></button></div></div>):<div className="empty-state"><h3>Nessun elemento</h3><p>Non ci sono avatar in questa sezione.</p></div>}</div>
     </>}
-  </main>;
+  </main>
+    {editing&&<SubmitModal initialAvatar={editing} onClose={()=>setEditing(null)} onSubmit={async payload=>{try{await onEdit(editing.id,payload);setEditing(null);}catch(err){window.alert(err.message||'Errore durante il salvataggio');}}} notify={msg=>window.alert(msg)}/>}
+  </>;
 }
 function Stat({label,value,icon}){return <div className="stat-card"><span>{icon}</span><div><strong>{value}</strong><small>{label}</small></div></div>}
