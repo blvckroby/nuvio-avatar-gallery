@@ -289,7 +289,7 @@ function AdminPage({avatars,isAdmin,session,onLogin,onLogout,onModerate,onDelete
   const [editing,setEditing]=useState(null);
   const pending=avatars.filter(a=>a.status==='pending'),approved=avatars.filter(a=>a.status==='approved'),rejected=avatars.filter(a=>a.status==='rejected');
   const list=tab==='pending'?pending:tab==='approved'?approved:rejected;
-  return <main className="admin-page"><button className="back-link" onClick={onBack}>← Torna alla galleria</button>
+  return <><main className="admin-page"><button className="back-link" onClick={onBack}>← Torna alla galleria</button>
     <div className="admin-heading"><div><div className="eyebrow">CONTROL CENTER</div><h1>Dashboard <span>admin.</span></h1><p>Gestisci la raccolta e modera i contributi della community.</p></div>{isAdmin?<button className="button button-ghost" onClick={onLogout}><LogOut size={15}/> Esci</button>:<button className="button button-primary" onClick={onLogin}><LogIn size={15}/> Accedi</button>}</div>
     {!isAdmin?<div className="admin-locked"><ShieldCheck size={30}/><h2>Area riservata</h2><p>{!session ? 'Modalità demo: inserisci qualsiasi email e password per provare la moderazione locale. In produzione servirà un account admin Supabase.' : 'Accedi con un account amministratore per visualizzare e moderare le proposte.'}</p><button className="button button-primary" onClick={onLogin}>Accedi al pannello</button></div>:
     <><div className="stats-grid"><Stat label="In attesa" value={pending.length} icon={<Clock3/>}/><Stat label="Pubblicati" value={approved.length} icon={<CheckCircle2/>}/><Stat label="Rifiutati" value={rejected.length} icon={<XCircle/>}/></div>
